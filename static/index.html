@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DeepFace Live — Real-Time Face Swap + Voice Clone</title>
+  <meta name="description" content="Real-time deepfake face swap and voice cloning. Educational demonstration only.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+
+  <!-- ── Header ── -->
+  <header class="header">
+    <div class="logo">
+      <div class="logo-glyph">
+        <svg viewBox="0 0 32 32" fill="none">
+          <circle cx="16" cy="12" r="6" stroke="url(#g1)" stroke-width="2"/>
+          <path d="M6 28c0-5.523 4.477-10 10-10s10 4.477 10 10" stroke="url(#g1)" stroke-width="2" stroke-linecap="round"/>
+          <defs>
+            <linearGradient id="g1" x1="0" y1="0" x2="32" y2="32">
+              <stop stop-color="#a855f7"/><stop offset="1" stop-color="#06b6d4"/>
+            </linearGradient>
+          </defs>
+        </svg>
+      </div>
+      <h1>DeepFace <span class="grad">Live</span></h1>
+    </div>
+    <div class="status-pill" id="statusPill">
+      <span class="dot" id="statusDot"></span>
+      <span id="statusText">Connecting…</span>
+    </div>
+  </header>
+
+  <!-- ══════════════ SETUP PHASE ══════════════ -->
+  <section class="phase" id="setupPhase">
+    <div class="phase-header">
+      <h2>Set Up Identity</h2>
+      <p>Choose the target face and voice to clone in real time.</p>
+    </div>
+
+    <div class="cards">
+
+      <!-- ── Face Card ── -->
+      <div class="card" id="faceCard">
+        <div class="card-top">
+          <span class="card-icon">🎭</span>
+          <h3>Target Face</h3>
+          <div class="card-badge hidden" id="faceDoneBadge">✓ Face ready</div>
+        </div>
+
+        <!-- Tab switcher -->
+        <div class="tab-bar" id="faceTabBar">
+          <button class="tab active" id="faceCaptureTab" data-tab="face-capture">📸 Capture</button>
+          <button class="tab" id="faceUploadTab" data-tab="face-upload">📁 Upload</button>
+        </div>
+
+        <!-- Capture tab -->
+        <div class="tab-pane" id="faceCapturePane">
+          <div class="capture-zone" id="captureZone">
+            <video id="capturePreview" autoplay muted playsinline></video>
+            <canvas id="meshOverlay"></canvas>
+            <img class="captured-snap hidden" id="capturedSnap" alt="Captured face">
+            <div class="badge hidden" id="faceBadge">✓</div>
+          </div>
+          <div class="capture-actions">
+            <button class="capture-btn" id="captureBtn" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
+                <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4" fill="currentColor"/>
+              </svg>
+              Capture Face
+            </button>
+            <button class="capture-btn secondary hidden" id="retakeBtn">↩ Retake</button>
+          </div>
+        </div>
+
+        <!-- Upload tab -->
+        <div class="tab-pane hidden" id="faceUploadPane">
+          <div class="drop-zone" id="faceDropZone">
+            <div class="drop-icon">🖼️</div>
+            <p class="drop-text">Drag & drop a photo here</p>
+            <p class="drop-sub">or</p>
+            <label class="upload-btn" for="faceFileInput">Browse Photo</label>
+            <input type="file" id="faceFileInput" accept="image/*" hidden>
+          </div>
+          <div class="upload-preview hidden" id="faceUploadPreview">
+            <img id="faceUploadImg" alt="Uploaded face preview">
+            <button class="capture-btn secondary" id="faceReuploadBtn">↩ Change Photo</button>
+          </div>
+        </div>
+      </div><!-- /faceCard -->
+
+      <!-- ── Voice Card ── -->
+      <div class="card" id="voiceCard">
+        <div class="card-top">
+          <span class="card-icon">🎙️</span>
+          <h3>Target Voice</h3>
+          <div class="card-badge hidden" id="voiceDoneBadge">✓ Voice ready</div>
+        </div>
+
+        <!-- Tab switcher -->
+        <div class="tab-bar" id="voiceTabBar">
+          <button class="tab active" id="voiceRecordTab" data-tab="voice-record">🎙 Record</button>
+          <button class="tab" id="voiceUploadTab" data-tab="voice-upload">📁 Upload</button>
+        </div>
+
+        <!-- Record tab -->
+        <div class="tab-pane" id="voiceRecordPane">
+          <div class="voice-area">
+            <button class="rec-btn" id="recBtn" title="Record 5–10 seconds of speech">
+              <svg class="mic-svg" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3z"/>
+                <path d="M17 11c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z"/>
+              </svg>
+              <span class="pulse"></span>
+            </button>
+
+            <div class="rec-info">
+              <span class="rec-timer hidden" id="recTimer">
+                <span class="rec-dot"></span>
+                <span id="recTime">00:00</span>
+              </span>
+              <p class="rec-hint" id="recHint">Click mic to record 5–10 s of speech</p>
+            </div>
+
+            <!-- Shown after voice set -->
+            <div class="voice-actions hidden" id="voiceActions">
+              <div class="voice-ok-badge">✓ Voice sample loaded</div>
+              <button class="capture-btn secondary" id="rerecordBtn">↩ Re-record</button>
+            </div>
+
+            <!-- Warning when audio is too short -->
+            <div class="warn-badge hidden" id="tooShortWarn">
+              ⚠ Audio too short — please record at least 3 seconds
+            </div>
+          </div>
+        </div>
+
+        <!-- Upload tab -->
+        <div class="tab-pane hidden" id="voiceUploadPane">
+          <div class="drop-zone" id="voiceDropZone">
+            <div class="drop-icon">🔊</div>
+            <p class="drop-text">Drag & drop audio here</p>
+            <p class="drop-sub">WAV · MP3 · M4A · any format</p>
+            <label class="upload-btn" for="voiceFileInput">Browse Audio</label>
+            <input type="file" id="voiceFileInput" accept="audio/*" hidden>
+          </div>
+          <div class="upload-preview voice-upload-preview hidden" id="voiceUploadPreview">
+            <div class="audio-icon">🔊</div>
+            <p class="audio-filename" id="audioFilename">—</p>
+            <button class="capture-btn secondary" id="voiceReuploadBtn">↩ Change File</button>
+          </div>
+        </div>
+      </div><!-- /voiceCard -->
+
+    </div><!-- /cards -->
+
+    <button class="live-btn disabled" id="liveBtn" disabled>
+      <span class="btn-label">Go Live</span>
+      <span class="btn-glow"></span>
+    </button>
+  </section>
+
+  <!-- ══════════════ LIVE PHASE ══════════════ -->
+  <section class="phase hidden" id="livePhase">
+    <div class="video-grid">
+      <div class="vid-panel">
+        <span class="panel-tag">Your Camera</span>
+        <video id="webcam" autoplay muted playsinline></video>
+      </div>
+      <div class="vid-panel swap-panel">
+        <span class="panel-tag grad">Swapped Face</span>
+        <img id="swappedView" alt="Swapped face output">
+        <div class="no-face-overlay hidden" id="noFaceOverlay">No face detected</div>
+      </div>
+    </div>
+
+    <div class="controls-bar">
+      <div class="stats">
+        <div class="stat"><span class="stat-lbl">Video</span><span class="stat-val" id="fpsVal">— fps</span></div>
+        <div class="stat"><span class="stat-lbl">Voice</span><span class="stat-val" id="audioVal">idle</span></div>
+        <div class="stat"><span class="stat-lbl">Device</span><span class="stat-val" id="deviceVal">—</span></div>
+        <div class="stat"><span class="stat-lbl">Latency</span><span class="stat-val" id="latencyVal">—</span></div>
+      </div>
+      <button class="stop-btn" id="stopBtn">
+        <svg viewBox="0 0 24 24" fill="currentColor" width="18" height="18"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+        Stop
+      </button>
+    </div>
+
+    <!-- Live TTS Section -->
+    <div class="live-tts-container">
+      <div class="tts-zone">
+        <textarea id="ttsTextInput" placeholder="Type text here to generate cloned speech..."></textarea>
+        <button class="capture-btn" id="ttsGenerateBtn">
+          Generate Speech
+        </button>
+        <audio id="ttsAudioPlayer" controls class="hidden"></audio>
+      </div>
+    </div>
+
+    <!-- Live audio too-short warning -->
+    <div class="live-warn hidden" id="liveShortWarn">
+      ⚠ Audio clip too short — keep speaking for at least 2 seconds
+    </div>
+  </section>
+
+</div><!-- /app -->
+<script src="/static/app.js"></script>
+</body>
+</html>

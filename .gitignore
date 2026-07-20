@@ -1,0 +1,20 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+faceswap_env/
+venv/
+env/
+.env/
+
+# Model weights
+.insightface_models/
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# Other temp files
+*.log

@@ -1,0 +1,14 @@
+fastapi
+uvicorn[standard]
+python-multipart
+websockets
+opencv-python-headless
+numpy
+insightface
+onnxruntime-gpu
+chatterbox-tts
+faster-whisper
+torch
+torchaudio
+soundfile
+onnx
