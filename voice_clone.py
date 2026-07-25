@@ -3,16 +3,16 @@ Voice cloning pipeline: Mic audio → faster-whisper STT → Chatterbox TTS → 
 
 Fixes in this version
 ---------------------
-- Minimum duration check (≥1.5 s) → returns {too_short: True} instead of None
-- Proper exception propagation so callers get meaningful errors
-- Normalisation guard (avoids divide-by-zero on silent clips)
-- Auto-detect multilingual (Hindi / English / etc.)
+- True Speech-to-Speech (V2V) using OpenVoice ToneColorConverter
+- Minimum duration check (≥1.5 s)
+- Proper exception propagation
 """
 
 import io
 import os
 import logging
 import tempfile
+import threading
 from typing import Optional, Dict, Any
 
 import numpy as np
@@ -31,32 +31,42 @@ class VoiceCloner:
         cuda_ok = torch.cuda.is_available()
         self.device = device if cuda_ok else "cpu"
         self.tts_model = None
-        self.stt_model = None
+        self.tone_color_converter = None
+        self.target_se = None
+        self.source_se = None
         self.reference_audio_path: Optional[str] = None
         self.sample_rate: int = 24000
         self._loaded = False
+        self.lock = threading.Lock()
         logger.info("VoiceCloner created (device=%s, cuda_available=%s)", self.device, cuda_ok)
         if not cuda_ok:
-            logger.warning(
-                "⚠ CUDA not available — voice cloning will be SLOW on CPU. "
-                "Install: pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124"
-            )
+            logger.warning("⚠ CUDA not available — voice cloning will be SLOW on CPU.")
 
     # ------------------------------------------------------------------
     def load_models(self):
         if self._loaded:
             return
 
-        logger.info("Loading Chatterbox TTS …")
-        from chatterbox.tts import ChatterboxTTS
-        self.tts_model = ChatterboxTTS.from_pretrained(device=self.device)
+        logger.info("Loading Chatterbox Multilingual TTS (for manual generation) …")
+        from chatterbox.mtl_tts import ChatterboxMultilingualTTS, SUPPORTED_LANGUAGES
+        self.tts_model = ChatterboxMultilingualTTS.from_pretrained(device=self.device)
+        self.supported_langs = SUPPORTED_LANGUAGES
         self.sample_rate = self.tts_model.sr
         logger.info("Chatterbox TTS ready  (sr=%d, device=%s)", self.sample_rate, self.device)
 
-        logger.info("Loading faster-whisper (small, cpu, int8) …")
-        from faster_whisper import WhisperModel
-        self.stt_model = WhisperModel("small", device="cpu", compute_type="int8")
-        logger.info("faster-whisper ready")
+        logger.info("Loading OpenVoice ToneColorConverter …")
+        import sys
+        ov_path = os.path.join(os.getcwd(), "OpenVoice")
+        if ov_path not in sys.path:
+            sys.path.insert(0, ov_path)
+            
+        from openvoice.api import ToneColorConverter
+        config_path = os.path.join(ov_path, "checkpoints", "converter", "config.json")
+        ckpt_path = os.path.join(ov_path, "checkpoints", "converter", "checkpoint.pth")
+        
+        self.tone_color_converter = ToneColorConverter(config_path, device=self.device, enable_watermark=False)
+        self.tone_color_converter.load_ckpt(ckpt_path)
+        logger.info("OpenVoice ToneColorConverter ready")
 
         self._loaded = True
 
@@ -79,6 +89,12 @@ class VoiceCloner:
             path = os.path.join(tmp, "ref.wav")
             sf.write(path, data, sr)
             self.reference_audio_path = path
+            
+            # Extract target speaker embedding for Voice Conversion
+            if self._loaded and self.tone_color_converter:
+                logger.info("Extracting target speaker embedding...")
+                self.target_se = self.tone_color_converter.extract_se(self.reference_audio_path)
+                
             return True
 
         except Exception as exc:
@@ -101,8 +117,11 @@ class VoiceCloner:
                 condition_on_previous_text=False,
             )
             text = " ".join(s.text for s in segs).strip()
-            logger.info("STT [%s]: %r", info.language, text[:120])
-            return text
+            lang = info.language
+            if not hasattr(self, 'supported_langs') or lang not in self.supported_langs:
+                lang = "en"
+            logger.info("STT [%s]: %r", lang, text[:120])
+            return text, lang
         finally:
             try:
                 os.unlink(tmp)
@@ -124,49 +143,70 @@ class VoiceCloner:
         if not self._loaded or not self.reference_audio_path:
             return {"status": "not_ready"}
 
-        try:
-            pcm = np.frombuffer(raw, dtype=np.float32)
-            if pcm.size == 0:
-                return {"status": "too_short", "seconds": 0.0}
+        with self.lock:
+            try:
+                pcm = np.frombuffer(raw, dtype=np.float32)
+                if pcm.size == 0:
+                    return {"status": "too_short", "seconds": 0.0}
 
-            duration = pcm.size / in_sr
-            if duration < MIN_AUDIO_SECONDS:
-                logger.info("Audio too short: %.2fs (need %.1fs)", duration, MIN_AUDIO_SECONDS)
-                return {"status": "too_short", "seconds": round(duration, 2)}
+                duration = pcm.size / in_sr
+                if duration < MIN_AUDIO_SECONDS:
+                    logger.info("Audio too short: %.2fs (need %.1fs)", duration, MIN_AUDIO_SECONDS)
+                    return {"status": "too_short", "seconds": round(duration, 2)}
 
-            # 1) STT
-            text = self._stt(pcm, in_sr)
-            if not text:
-                return {"status": "no_speech"}
+                # If target_se was not extracted during set_voice (e.g. models loaded after set_voice)
+                if self.target_se is None:
+                    self.target_se = self.tone_color_converter.extract_se(self.reference_audio_path)
+                
+                # Write live mic chunk to temp file for processing
+                tmp_src = tempfile.mktemp(suffix=".wav")
+                sf.write(tmp_src, pcm, in_sr)
+                
+                try:
+                    # Extract source embedding once
+                    if self.source_se is None:
+                        logger.info("Extracting live source embedding...")
+                        self.source_se = self.tone_color_converter.extract_se(tmp_src)
+                        
+                    # OpenVoice convert() returns the converted audio as numpy array if output_path is None
+                    # We increase `tau` (temperature) from 0.3 to 0.8 to preserve the natural 
+                    # intonation and expressiveness of the live speech, which helps significantly with Hindi.
+                    out = self.tone_color_converter.convert(
+                        audio_src_path=tmp_src,
+                        src_se=self.source_se,
+                        tgt_se=self.target_se,
+                        tau=0.8,
+                        output_path=None
+                    )
+                finally:
+                    try:
+                        os.unlink(tmp_src)
+                    except OSError:
+                        pass
+                
+                # Ensure float32
+                if not isinstance(out, np.ndarray):
+                    out = np.asarray(out, dtype=np.float32)
+                
+                out = out.squeeze()
+                
+                # Resample OpenVoice output (22050 Hz) to match frontend playback sample rate (24000 Hz)
+                import librosa
+                ov_sr = self.tone_color_converter.hps.data.sampling_rate
+                if ov_sr != self.sample_rate:
+                    out = librosa.resample(out, orig_sr=ov_sr, target_sr=self.sample_rate)
 
-            # 2) TTS with cloned voice
-            logger.info("TTS generating for: %r …", text[:80])
-            wav = self.tts_model.generate(
-                text=text,
-                audio_prompt_path=self.reference_audio_path,
-                exaggeration=0.5,
-            )
+                # Normalize to prevent the live playback from being too quiet to hear
+                mx = float(np.abs(out).max())
+                if mx > 1e-6:
+                    out = out / mx * 0.9
 
-            # Tensor → float32 numpy
-            if isinstance(wav, torch.Tensor):
-                out = wav.squeeze().cpu().float().numpy()
-            else:
-                out = np.asarray(wav, dtype=np.float32).squeeze()
+                logger.info("V2V output: %.2fs @ %d Hz", len(out) / self.sample_rate, self.sample_rate)
+                return {"status": "ok", "audio": out.tobytes()}
 
-            # Normalise
-            mx = float(np.abs(out).max())
-            if mx > 1e-6:
-                out = out / mx * 0.9
-            else:
-                logger.warning("TTS output is near-silent — skipping")
-                return {"status": "no_speech"}
-
-            logger.info("TTS output: %.2fs @ %d Hz", len(out) / self.sample_rate, self.sample_rate)
-            return {"status": "ok", "audio": out.tobytes()}
-
-        except Exception as exc:
-            logger.exception("clone error: %s", exc)
-            return {"status": "error", "message": str(exc)}
+            except Exception as exc:
+                logger.exception("clone error: %s", exc)
+                return {"status": "error", "message": str(exc)}
 
     # ------------------------------------------------------------------
     def generate_wav(self, text: str) -> Optional[bytes]:
@@ -175,33 +215,35 @@ class VoiceCloner:
             return None
         
         logger.info("Direct TTS generating for: %r …", text[:80])
-        try:
-            wav = self.tts_model.generate(
-                text=text,
-                audio_prompt_path=self.reference_audio_path,
-                exaggeration=0.5,
-            )
-            
-            if isinstance(wav, torch.Tensor):
-                out = wav.squeeze().cpu().float().numpy()
-            else:
-                out = np.asarray(wav, dtype=np.float32).squeeze()
+        with self.lock:
+            try:
+                wav = self.tts_model.generate(
+                    text=text,
+                    language_id="en", # Defaulting to en for manual text generation
+                    audio_prompt_path=self.reference_audio_path,
+                    exaggeration=0.2,
+                    cfg_weight=0.8,
+                    temperature=0.6,
+                )
                 
-            mx = float(np.abs(out).max())
-            if mx > 1e-6:
-                out = out / mx * 0.9
+                if isinstance(wav, torch.Tensor):
+                    out = wav.squeeze().cpu().float().numpy()
+                else:
+                    out = np.asarray(wav, dtype=np.float32).squeeze()
+                    
+                mx = float(np.abs(out).max())
+                if mx > 1e-6:
+                    out = out / mx * 0.9
+                    
+                buf = io.BytesIO()
+                sf.write(buf, out, self.sample_rate, format='WAV')
+                wav_bytes = buf.getvalue()
                 
-            tmp = tempfile.mktemp(suffix=".wav")
-            sf.write(tmp, out, self.sample_rate)
-            with open(tmp, "rb") as f:
-                wav_bytes = f.read()
-            os.unlink(tmp)
-            
-            logger.info("Direct TTS output: %.2fs @ %d Hz", len(out) / self.sample_rate, self.sample_rate)
-            return wav_bytes
-        except Exception as exc:
-            logger.exception("generate_wav error: %s", exc)
-            return None
+                logger.info("Direct TTS output: %.2fs @ %d Hz", len(out) / self.sample_rate, self.sample_rate)
+                return wav_bytes
+            except Exception as exc:
+                logger.exception("generate_wav error: %s", exc)
+                return None
 
     # ------------------------------------------------------------------
     def get_sample_rate(self) -> int:
@@ -215,6 +257,6 @@ class VoiceCloner:
             except OSError:
                 pass
         self.tts_model = None
-        self.stt_model = None
+        self.tone_color_converter = None
         if torch.cuda.is_available():
             torch.cuda.empty_cache()

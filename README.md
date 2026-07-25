@@ -49,6 +49,7 @@ The server will load the ML models (this might take a minute on the first run as
 
 The application automatically downloads the necessary models on the first run:
 *   `inswapper_128.onnx` for face swapping.
-*   Chatterbox TTS and faster-whisper models for voice cloning.
+*   Chatterbox TTS for voice generation.
+*   OpenVoice models (ToneColorConverter) are required for voice cloning.
 
-**Note:** The downloaded models are stored locally and are excluded from version control.
+**Note:** The downloaded models and OpenVoice checkpoints are stored locally and are excluded from version control to prevent pushing large files.

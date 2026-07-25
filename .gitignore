@@ -18,3 +18,8 @@ Thumbs.db
 
 # Other temp files
 *.log
+*.env
+.env
+
+# OpenVoice
+OpenVoice/checkpoints/

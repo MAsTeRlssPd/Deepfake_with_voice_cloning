@@ -537,7 +537,7 @@ function startVideoWS() {
         pending = true;
         ws.send(blob);
       }
-    }, 'image/jpeg', 0.70);
+    }, 'image/jpeg', 0.50);
   }
 
   ws.onopen = () => { wsReady = true; loop(); };
@@ -582,6 +582,7 @@ function startVideoWS() {
 // ════════════════════════════════════════════════════════════════════
 function startAudioWS() {
   const ws = new WebSocket(`ws://${location.host}/ws/audio`);
+  ws.binaryType = 'arraybuffer';
   S.audioWs = ws;
 
   const playCtx = new AudioContext();
@@ -606,19 +607,30 @@ function startAudioWS() {
     const proc = capCtx.createScriptProcessor(4096, 1, 1);
 
     const TARGET_SR = 16000;
-    const CHUNK_S = 1.5;                       // ← 1.5 s chunks (was 2s)
-    const CHUNK_LEN = TARGET_SR * CHUNK_S;
     let buf = [];
     let bufLen = 0;
+    let pttActive = false;
+    const pttBtn = document.getElementById('pttBtn');
 
-    proc.onaudioprocess = (e) => {
+    // PTT Events
+    const startPtt = (e) => {
+      e.preventDefault();
       if (!S.live) return;
-      const raw = e.inputBuffer.getChannelData(0);
-      const ds = downsample(raw, capCtx.sampleRate, TARGET_SR);
-      buf.push(ds);
-      bufLen += ds.length;
+      pttActive = true;
+      pttBtn.classList.add('recording');
+      pttBtn.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor" width="18" height="18"><path d="M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/></svg> Recording...`;
+      buf = [];
+      bufLen = 0;
+    };
 
-      if (bufLen >= CHUNK_LEN && !sending) {
+    const stopPtt = (e) => {
+      e.preventDefault();
+      if (!pttActive) return;
+      pttActive = false;
+      pttBtn.classList.remove('recording');
+      pttBtn.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor" width="18" height="18"><path d="M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/></svg> Hold to Talk`;
+      
+      if (bufLen > 0 && !sending) {
         const full = new Float32Array(bufLen);
         let o = 0;
         for (const b of buf) { full.set(b, o); o += b.length; }
@@ -629,7 +641,24 @@ function startAudioWS() {
           audioVal.textContent = 'processing…';
           ws.send(full.buffer);
         }
+      } else {
+        buf = []; bufLen = 0;
       }
+    };
+
+    pttBtn.addEventListener('mousedown', startPtt);
+    pttBtn.addEventListener('touchstart', startPtt);
+    
+    // Listen on window for release to prevent getting stuck if cursor moves off button
+    window.addEventListener('mouseup', stopPtt);
+    window.addEventListener('touchend', stopPtt);
+
+    proc.onaudioprocess = (e) => {
+      if (!S.live || !pttActive) return;
+      const raw = e.inputBuffer.getChannelData(0);
+      const ds = downsample(raw, capCtx.sampleRate, TARGET_SR);
+      buf.push(ds);
+      bufLen += ds.length;
     };
 
     src.connect(proc);

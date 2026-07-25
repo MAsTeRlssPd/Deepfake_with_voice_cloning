@@ -7,7 +7,7 @@ numpy
 insightface
 onnxruntime-gpu
 chatterbox-tts
-faster-whisper
+
 torch
 torchaudio
 soundfile

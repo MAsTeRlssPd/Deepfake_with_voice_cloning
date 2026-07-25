@@ -102,6 +102,11 @@ class FaceSwapper:
         self.target_face = None
         self.target_img  = None
         self._providers  = ["CPUExecutionProvider"]
+        
+        self._cached_live_faces = None
+        self._frame_count = 0
+        self._cache_duration = 3
+        
         self._load_models()
 
     # -----------------------------------------------------------------------
@@ -121,8 +126,8 @@ class FaceSwapper:
                 root=_MODEL_DIR,
                 providers=self._providers,
             )
-            # det_size=320 catches webcam-sized faces reliably and is faster
-            self._app.prepare(ctx_id=ctx, det_size=(320, 320))
+            # det_size=256 is even faster and sufficient for webcam
+            self._app.prepare(ctx_id=ctx, det_size=(256, 256))
             logger.info("InsightFace buffalo_l loaded (ctx_id=%d, providers=%s)", ctx, self._providers)
 
             # inswapper_128 ------------------------------------------------
@@ -188,6 +193,20 @@ class FaceSwapper:
         return None
 
     # -----------------------------------------------------------------------
+    def _detect_all_fast(self, img: np.ndarray):
+        """
+        Detect all faces at native resolution (scale=1.0) for low-latency live video.
+        """
+        if self._app is None:
+            return []
+        try:
+            faces = self._app.get(img)
+            return faces if faces else []
+        except Exception as exc:
+            logger.debug("Fast detect error: %s", exc)
+            return []
+
+    # -----------------------------------------------------------------------
     def set_target(self, img_bytes: bytes) -> bool:
         """Cache the donor face. Returns True on success."""
         try:
@@ -240,21 +259,28 @@ class FaceSwapper:
             if frame is None:
                 return None
 
-            frame     = cv2.resize(frame, (self.w, self.h))
-            live_face = self._detect(frame)
+            frame      = cv2.resize(frame, (self.w, self.h))
+            
+            if self._frame_count % self._cache_duration == 0 or self._cached_live_faces is None:
+                self._cached_live_faces = self._detect_all_fast(frame)
+            
+            self._frame_count += 1
+            live_faces = self._cached_live_faces
 
-            if live_face is None:
-                _, enc = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            if not live_faces:
+                _, enc = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 60])
                 return enc.tobytes()
 
-            result = self._swapper.get(
-                frame,
-                live_face,          # face to replace (in live frame)
-                self.target_face,   # donor embedding
-                paste_back=True,
-            )
+            result = frame
+            for live_face in live_faces:
+                result = self._swapper.get(
+                    result,
+                    live_face,          # face to replace (in live frame)
+                    self.target_face,   # donor embedding
+                    paste_back=True,
+                )
 
-            _, enc = cv2.imencode(".jpg", result, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            _, enc = cv2.imencode(".jpg", result, [cv2.IMWRITE_JPEG_QUALITY, 60])
             return enc.tobytes()
 
         except Exception as exc:

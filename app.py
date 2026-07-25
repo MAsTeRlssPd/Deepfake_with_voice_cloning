@@ -31,7 +31,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-face = FaceSwapper(width=640, height=480)
+face = FaceSwapper(width=320, height=240)
 voice = VoiceCloner(device="cuda")
 
 
